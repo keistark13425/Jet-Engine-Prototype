@@ -1,0 +1,140 @@
+#define REN 2
+#define LEN 5
+#define RPWM 3
+#define LPWM 6
+#define BUZZER 8
+
+const int MAX_SPEED = 255;   // 12V DC motor safe upper limit (PMW full)
+const int IDLE_SPEED = 0;
+
+int targetSpeed = IDLE_SPEED;
+float currentSpeed = IDLE_SPEED;
+
+unsigned long lastStepTime = 0;
+const unsigned long STEP_INTERVAL = 15;
+
+String inputBuffer = "";
+
+// Buzzer
+unsigned long lastWarningBeep = 0;
+bool warningBeepOn = false;
+
+unsigned long confirmBeepEnd = 0;
+bool confirmBeepActive = false;
+
+void setup() {
+  pinMode(REN, OUTPUT);
+  pinMode(LEN, OUTPUT);
+  pinMode(RPWM, OUTPUT);
+  pinMode(LPWM, OUTPUT);
+  pinMode(BUZZER, OUTPUT);
+
+  digitalWrite(REN, HIGH);
+  digitalWrite(LEN, HIGH);
+  analogWrite(RPWM, 0);
+  analogWrite(LPWM, 0);
+
+  Serial.begin(9600);
+  Serial.println("=== ENGINE THROTTLE CONTROL ===");
+  Serial.println("Enter throttle 0-100 and press Enter:");
+}
+
+void loop() {
+  unsigned long now = millis();
+
+  readSerialInput();
+  updateMotorSpeed(now);
+  driveMotor();
+  updateBuzzer(now);
+}
+
+// Receive throttle % (0-100) via serial
+void readSerialInput() {
+  while (Serial.available() > 0) {
+    char c = Serial.read();
+    if (c == '\n' || c == '\r') {
+      if (inputBuffer.length() > 0) {
+        int throttlePercent = inputBuffer.toInt();
+        throttlePercent = constrain(throttlePercent, 0, 100);
+        targetSpeed = map(throttlePercent, 0, 100, IDLE_SPEED, MAX_SPEED);
+
+        Serial.print("Throttle set to: ");
+        Serial.print(throttlePercent);
+        Serial.println("%");
+
+        triggerConfirmBeep();
+
+        inputBuffer = "";
+      }
+    } else {
+      inputBuffer += c;
+    }
+  }
+}
+
+// Confirmation beep when a nuber is entered
+void triggerConfirmBeep() {
+  tone(BUZZER, 1000);
+  confirmBeepActive = true;
+  confirmBeepEnd = millis() + 80;
+}
+
+// Smoothly move the current value toward the target value
+void updateMotorSpeed(unsigned long now) {
+  if (now - lastStepTime >= STEP_INTERVAL) {
+    lastStepTime = now;
+
+    float diff = targetSpeed - currentSpeed;
+    float step = diff * 0.05;
+
+    if (abs(step) < 0.5 && abs(diff) > 0.1) {
+      step = (diff > 0) ? 0.5 : -0.5;
+    }
+
+    currentSpeed += step;
+    currentSpeed = constrain(currentSpeed, IDLE_SPEED, MAX_SPEED);
+  }
+}
+
+void driveMotor() {
+  analogWrite(LPWM, (int)currentSpeed);
+  analogWrite(RPWM, 0);
+}
+
+// Warning sound control
+void updateBuzzer(unsigned long now) {
+  int throttlePercent = map((int)currentSpeed, IDLE_SPEED, MAX_SPEED, 0, 100);
+
+  if (confirmBeepActive) {
+    if (now < confirmBeepEnd) {
+      return;
+    } else {
+      noTone(BUZZER);
+      confirmBeepActive = false;
+    }
+  }
+
+  // 100 % sound
+  if (throttlePercent >= 100) {
+    if (now - lastWarningBeep >= 60) {
+      lastWarningBeep = now;
+      warningBeepOn = !warningBeepOn;
+      tone(BUZZER, warningBeepOn ? 3500 : 2500);
+    }
+  }
+  
+  else if (throttlePercent >= 90) {
+    if (now - lastWarningBeep >= 100) {
+      lastWarningBeep = now;
+      warningBeepOn = !warningBeepOn;
+      if (warningBeepOn) {
+        tone(BUZZER, 2800);
+      } else {
+        tone(BUZZER, 2000);
+      }
+    }
+  }
+  else {
+    noTone(BUZZER);
+  }
+}
